@@ -1,5 +1,5 @@
 <?php
-// Suppression de l'extension : on retire le drop-in s'il est à nous et la base SQLite du cache.
+// Suppression de l'extension : on retire le drop-in s'il est à nous et les fichiers et la base du cache.
 defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
 
 $target = WP_CONTENT_DIR . '/object-cache.php';
@@ -11,8 +11,9 @@ if ( file_exists( $target ) ) {
 }
 $dir = WP_CONTENT_DIR . '/cache/graphin-object-cache';
 if ( is_dir( $dir ) ) {
-	foreach ( (array) glob( $dir . '/{,.}[!.,!..]*', GLOB_BRACE ) as $f ) {
-		@unlink( $f ); // phpcs:ignore
+	$it = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $dir, FilesystemIterator::SKIP_DOTS ), RecursiveIteratorIterator::CHILD_FIRST );
+	foreach ( $it as $f ) {
+		$f->isDir() ? @rmdir( $f->getPathname() ) : @unlink( $f->getPathname() ); // phpcs:ignore
 	}
 	@rmdir( $dir ); // phpcs:ignore
 }

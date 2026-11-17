@@ -1,5 +1,18 @@
 # Historique des versions de Graph'in Object Cache
 
+## 1.1.0 (2026-11-17)
+
+Correction des erreurs 500 et des modifications qui revenaient à leur état précédent (constatées sur
+un site client, hébergement mutualisé OVH sans APCu).
+- Nouveau stockage « fichiers » : un fichier par clé, écriture atomique, aucun verrou. En mode automatique,
+  il remplace SQLite quand APCu est absent. SQLite reste disponible dans l'écran Outils > Cache objet.
+- SQLite posait un verrou de fichier à chaque lecture et écriture : sous plusieurs requêtes simultanées
+  (ou sur disque réseau) elles s'attendaient jusqu'à l'erreur 500.
+- Si une écriture ou une suppression échoue, le stockage du site est vidé au lieu d'être simplement coupé :
+  l'ancienne valeur ne reste plus lisible. Même réflexe quand APCu refuse une écriture.
+- SQLite : `synchronous` repasse à NORMAL (OFF pouvait abîmer la base).
+- Tests : `bin/test-dropin.php`.
+
 ## 1.0.0 (2026-10-22)
 
 Première version. Drop-in de cache objet persistant avec stockage APCu ou SQLite, préfixe par site,

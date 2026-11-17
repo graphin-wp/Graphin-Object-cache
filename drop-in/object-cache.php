@@ -3,20 +3,21 @@
  * Graph'in Object Cache (drop-in)
  *
  * Cache objet persistant pour WordPress, sans serveur Redis :
- * APCu quand l'extension est active, sinon une base SQLite locale.
+ * APCu quand l'extension est active, sinon des fichiers (un par clé, sans verrou),
+ * ou une base SQLite locale si on la choisit.
  * Installé et retiré par l'extension « Graph'in Object Cache ».
  *
  * Interrupteur d'urgence : define( 'GOC_DISABLE', true ); dans wp-config.php
  * (le cache redevient non persistant, le site continue de fonctionner).
  *
  * @package graphin-object-cache
- * Graphin-Object-Cache-Drop-In: 1.0.0
+ * Graphin-Object-Cache-Drop-In: 1.1.0
  */
 
 defined( 'ABSPATH' ) || exit;
 
 if ( ! defined( 'GOC_DROPIN_VERSION' ) ) {
-	define( 'GOC_DROPIN_VERSION', '1.0.0' );
+	define( 'GOC_DROPIN_VERSION', '1.1.0' );
 }
 
 /* ── Fonctions de l'API wp_cache_* ─────────────────────────────────── */
@@ -147,6 +148,228 @@ class GOC_Store_APCu {
 
 	public function maintenance() {}
 
+	/** Rien à faire : APCu ne laisse pas d'entrée périmée quand une écriture échoue (voir WP_Object_Cache::set). */
+	public function emergency_reset() {}
+
+	public function close() {}
+}
+
+/**
+ * Stockage fichiers : un fichier par clé, écrit puis renommé (atomique), sans aucun verrou.
+ * Pensé pour les hébergements mutualisés sans APCu, dont les disques réseau rendent les verrous
+ * de fichiers (SQLite) lents et peu fiables. Les lectures ne bloquent jamais les écritures.
+ */
+class GOC_Store_Files {
+	public $name = 'files';
+	private $root;
+	private $now;
+	private $sites = array();
+
+	public static function root_path() {
+		if ( defined( 'GOC_FILES_PATH' ) ) {
+			return rtrim( GOC_FILES_PATH, '/' );
+		}
+		return WP_CONTENT_DIR . '/cache/graphin-object-cache/files';
+	}
+
+	public static function available() {
+		$root = self::root_path();
+		if ( ! is_dir( $root ) ) {
+			$base = dirname( $root );
+			if ( ! is_dir( $base ) ) {
+				@mkdir( $base, 0755, true ); // phpcs:ignore
+				@file_put_contents( $base . '/index.php', "<?php\n// Silence.\n" ); // phpcs:ignore
+				@file_put_contents( $base . '/.htaccess', "Require all denied\nDeny from all\n" ); // phpcs:ignore
+			}
+			@mkdir( $root, 0755, true ); // phpcs:ignore
+		}
+		return is_dir( $root ) && is_writable( $root );
+	}
+
+	public function __construct() {
+		if ( ! self::available() ) {
+			throw new RuntimeException( 'Dossier du cache non accessible en écriture.' );
+		}
+		$this->root = self::root_path();
+		$this->now  = time();
+	}
+
+	/** Dossier d'une génération : « goc:<site>:<génération>:… » donne « <site>_<génération> ». */
+	private function bucket( $key ) {
+		$parts = explode( ':', $key, 4 );
+		if ( count( $parts ) < 3 || 'goc' !== $parts[0] ) {
+			return 'misc';
+		}
+		$site = preg_replace( '/[^A-Za-z0-9]/', '', $parts[1] );
+		$this->sites[ $site ] = true;
+		return $site . '_' . preg_replace( '/[^A-Za-z0-9]/', '', $parts[2] );
+	}
+
+	private function path( $key ) {
+		$h = sha1( $key );
+		return $this->root . '/' . $this->bucket( $key ) . '/' . substr( $h, 0, 2 ) . '/' . $h . '.dat';
+	}
+
+	/** Lit le fichier d'une clé : [ trouvé, valeur ]. Un fichier périmé ou illisible compte comme absent. */
+	private function read( $path ) {
+		$raw = @file_get_contents( $path ); // phpcs:ignore
+		if ( false === $raw ) {
+			return array( false, false );
+		}
+		$nl = strpos( $raw, "\n" );
+		if ( false === $nl ) {
+			@unlink( $path ); // phpcs:ignore
+			return array( false, false );
+		}
+		$expires = (int) substr( $raw, 0, $nl );
+		if ( $expires > 0 && $expires <= $this->now ) {
+			return array( false, false );
+		}
+		$payload = substr( $raw, $nl + 1 );
+		$value   = @unserialize( $payload ); // phpcs:ignore
+		if ( false === $value && 'b:0;' !== $payload ) {
+			@unlink( $path ); // phpcs:ignore
+			return array( false, false );
+		}
+		return array( true, $value );
+	}
+
+	/** Supprime le fichier d'une clé ; s'il résiste, on le signale (une valeur périmée ne doit jamais rester). */
+	private function discard( $path ) {
+		if ( ! @unlink( $path ) && file_exists( $path ) ) { // phpcs:ignore
+			throw new RuntimeException( "Entrée du cache impossible à supprimer : $path" );
+		}
+	}
+
+	private function write_tmp( $path, $value, $ttl ) {
+		$dir = dirname( $path );
+		if ( ! is_dir( $dir ) && ! @mkdir( $dir, 0755, true ) && ! is_dir( $dir ) ) { // phpcs:ignore
+			return false;
+		}
+		$tmp     = $dir . '/.' . uniqid( 't', true ) . '.tmp';
+		$payload = ( $ttl > 0 ? $this->now + $ttl : 0 ) . "\n" . serialize( $value ); // phpcs:ignore
+		if ( false === @file_put_contents( $tmp, $payload ) ) { // phpcs:ignore
+			@unlink( $tmp ); // phpcs:ignore
+			return false;
+		}
+		return $tmp;
+	}
+
+	public function get( $key, &$found ) {
+		list( $found, $value ) = $this->read( $this->path( $key ) );
+		return $found ? $value : false;
+	}
+
+	public function get_many( array $keys ) {
+		$out = array();
+		foreach ( $keys as $key ) {
+			list( $hit, $value ) = $this->read( $this->path( $key ) );
+			if ( $hit ) {
+				$out[ $key ] = $value;
+			}
+		}
+		return $out;
+	}
+
+	public function set( $key, $value, $ttl ) {
+		$path = $this->path( $key );
+		$tmp  = $this->write_tmp( $path, $value, $ttl );
+		if ( false === $tmp || ! @rename( $tmp, $path ) ) { // phpcs:ignore
+			if ( $tmp ) {
+				@unlink( $tmp ); // phpcs:ignore
+			}
+			$this->discard( $path ); // échec d'écriture : l'ancienne valeur ne doit pas survivre
+			return false;
+		}
+		return true;
+	}
+
+	public function add( $key, $value, $ttl ) {
+		$path = $this->path( $key );
+		if ( is_file( $path ) ) {
+			list( $hit ) = $this->read( $path );
+			if ( $hit ) {
+				return false;
+			}
+			$this->discard( $path );
+		}
+		$tmp = $this->write_tmp( $path, $value, $ttl );
+		if ( false === $tmp ) {
+			return false;
+		}
+		// link() échoue si la clé existe déjà : c'est la création exclusive, atomique, sans verrou.
+		$ok = @link( $tmp, $path ); // phpcs:ignore
+		if ( ! $ok && ! file_exists( $path ) ) {
+			$ok = @rename( $tmp, $path ); // phpcs:ignore  Système de fichiers sans liens : on se contente du renommage.
+		}
+		@unlink( $tmp ); // phpcs:ignore
+		return (bool) $ok;
+	}
+
+	public function delete( $key ) {
+		$path = $this->path( $key );
+		if ( @unlink( $path ) ) { // phpcs:ignore
+			return true;
+		}
+		if ( file_exists( $path ) ) {
+			throw new RuntimeException( "Entrée du cache impossible à supprimer : $path" );
+		}
+		return false;
+	}
+
+	/** Les clés sont hachées : seul le vidage d'une génération entière (dossier) est possible ici. */
+	public function purge_prefix( $prefix ) {
+		if ( preg_match( '/^goc:([A-Za-z0-9]+):([A-Za-z0-9]+):$/', $prefix, $m ) ) {
+			$this->remove_tree( $this->root . '/' . $m[1] . '_' . $m[2], 2.0 );
+		}
+		return true;
+	}
+
+	private function remove_tree( $dir, $budget ) {
+		if ( ! is_dir( $dir ) ) {
+			return;
+		}
+		$limit = microtime( true ) + $budget;
+		$it    = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $dir, FilesystemIterator::SKIP_DOTS ), RecursiveIteratorIterator::CHILD_FIRST );
+		foreach ( $it as $f ) {
+			if ( microtime( true ) > $limit ) {
+				return; // le reste partira avec l'entretien
+			}
+			$f->isDir() ? @rmdir( $f->getPathname() ) : @unlink( $f->getPathname() ); // phpcs:ignore
+		}
+		@rmdir( $dir ); // phpcs:ignore
+	}
+
+	/** Entretien : de temps en temps, un sous-dossier est nettoyé (entrées expirées, anciennes ou restes d'écriture). */
+	public function maintenance() {
+		if ( mt_rand( 1, 100 ) !== 1 ) {
+			return;
+		}
+		$buckets = (array) glob( $this->root . '/*', GLOB_ONLYDIR );
+		if ( ! $buckets ) {
+			return;
+		}
+		$dir = $buckets[ array_rand( $buckets ) ] . '/' . sprintf( '%02x', mt_rand( 0, 255 ) );
+		foreach ( (array) glob( $dir . '/{,.}*', GLOB_BRACE ) as $f ) {
+			if ( ! is_file( $f ) ) {
+				continue;
+			}
+			$age = $this->now - (int) @filemtime( $f ); // phpcs:ignore
+			if ( ( '.tmp' === substr( $f, -4 ) && $age > 3600 ) || $age > 14 * 86400 ) {
+				@unlink( $f ); // phpcs:ignore
+			}
+		}
+	}
+
+	/** Dernier recours après un échec d'écriture ou de suppression : on vide tout ce site. */
+	public function emergency_reset() {
+		foreach ( array_keys( $this->sites ) as $site ) {
+			foreach ( (array) glob( $this->root . '/' . $site . '_*', GLOB_ONLYDIR ) as $d ) {
+				$this->remove_tree( $d, 3.0 );
+			}
+		}
+	}
+
 	public function close() {}
 }
 
@@ -198,7 +421,7 @@ class GOC_Store_SQLite {
 			$journal = 'TRUNCATE';
 		}
 		$this->db->exec( 'PRAGMA journal_mode = ' . $journal );
-		$this->db->exec( 'PRAGMA synchronous = ' . ( 'WAL' === $journal ? 'NORMAL' : 'OFF' ) );
+		$this->db->exec( 'PRAGMA synchronous = NORMAL' );
 		$this->db->exec( 'PRAGMA busy_timeout = 2000' );
 		$this->db->exec( 'CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, v BLOB NOT NULL, e INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID' );
 		$this->db->exec( 'CREATE INDEX IF NOT EXISTS cache_e ON cache (e)' );
@@ -267,6 +490,14 @@ class GOC_Store_SQLite {
 		}
 	}
 
+	/** Dernier recours après un échec d'écriture : on supprime la base (c'est un cache) pour qu'aucune valeur périmée ne survive. */
+	public function emergency_reset() {
+		$this->db = null;
+		foreach ( array( '', '-journal', '-wal', '-shm' ) as $suffix ) {
+			@unlink( self::path() . $suffix ); // phpcs:ignore
+		}
+	}
+
 	public function close() {
 		$this->db = null;
 	}
@@ -313,16 +544,31 @@ class WP_Object_Cache {
 		}
 
 		// Choix fait dans Outils > Cache objet (écrit à l'installation), sauf constante GOC_BACKEND.
+		// Automatique : APCu s'il existe, sinon fichiers. SQLite n'est utilisé que sur demande,
+		// car ses verrous de fichiers sont lents sur les disques réseau des hébergements mutualisés.
 		$wanted = defined( 'GOC_BACKEND' ) ? GOC_BACKEND : 'auto'; // goc:backend
-		try {
-			if ( ( 'auto' === $wanted || 'apcu' === $wanted ) && GOC_Store_APCu::available() ) {
-				$this->store = new GOC_Store_APCu();
-			} elseif ( ( 'auto' === $wanted || 'sqlite' === $wanted ) && GOC_Store_SQLite::available() ) {
-				$this->store = new GOC_Store_SQLite();
+		$order  = array(
+			'apcu'   => array( 'apcu', 'files' ),
+			'sqlite' => array( 'sqlite', 'files' ),
+			'files'  => array( 'files' ),
+		);
+		$order  = isset( $order[ $wanted ] ) ? $order[ $wanted ] : array( 'apcu', 'files' );
+		foreach ( $order as $name ) {
+			try {
+				if ( 'apcu' === $name && GOC_Store_APCu::available() ) {
+					$this->store = new GOC_Store_APCu();
+				} elseif ( 'sqlite' === $name && GOC_Store_SQLite::available() ) {
+					$this->store = new GOC_Store_SQLite();
+				} elseif ( 'files' === $name ) {
+					$this->store = new GOC_Store_Files();
+				}
+			} catch ( Throwable $e ) {
+				$this->store      = null;
+				$this->last_error = $e->getMessage();
 			}
-		} catch ( Throwable $e ) {
-			$this->store      = null;
-			$this->last_error = $e->getMessage();
+			if ( $this->store ) {
+				break;
+			}
 		}
 		if ( $this->store ) {
 			$this->backend = $this->store->name;
@@ -399,8 +645,17 @@ class WP_Object_Cache {
 			return $this->store->$method( ...$args );
 		} catch ( Throwable $e ) {
 			$this->last_error = $e->getMessage();
-			$this->store      = null;
-			$this->backend    = 'runtime';
+			// Une écriture ou une suppression qui échoue peut laisser une valeur périmée dans le cache :
+			// on vide alors le stockage de ce site, c'est la seule façon d'être sûr de ne jamais la relire.
+			if ( in_array( $method, array( 'set', 'add', 'delete', 'purge_prefix' ), true ) ) {
+				try {
+					$this->store->emergency_reset();
+				} catch ( Throwable $e2 ) {
+					$this->last_error .= ' / ' . $e2->getMessage();
+				}
+			}
+			$this->store   = null;
+			$this->backend = 'runtime';
 			return false;
 		}
 	}
@@ -513,7 +768,10 @@ class WP_Object_Cache {
 		$data = self::copy( $data );
 		$this->cache[ $group ][ $this->runtime_key( $key, $group ) ] = $data;
 		if ( $this->persistent( $group ) ) {
-			$this->guard( 'set', $this->store_key( $key, $group ), $data, $this->ttl( $expire ) );
+			$sk = $this->store_key( $key, $group );
+			if ( false === $this->guard( 'set', $sk, $data, $this->ttl( $expire ) ) && $this->store ) {
+				$this->guard( 'delete', $sk ); // écriture refusée (APCu plein, par exemple) : l'ancienne valeur ne doit pas rester
+			}
 		}
 		return true;
 	}

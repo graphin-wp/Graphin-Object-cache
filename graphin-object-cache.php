@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name:       Graph'in Object Cache
- * Description:       Cache objet persistant sans serveur Redis : APCu quand le serveur l'offre, sinon une base SQLite locale. Un préfixe par site, un vidage en un clic, un retrait propre à la désactivation.
- * Version:           1.0.0
+ * Description:       Cache objet persistant sans serveur Redis : APCu quand le serveur l'offre, sinon des fichiers sans verrou (SQLite en option). Un préfixe par site, un vidage en un clic, un retrait propre à la désactivation.
+ * Version:           1.1.0
  * Author:            Graph'in
  * Author URI:        https://www.graph-in.fr/
  * Requires at least: 6.1
@@ -60,7 +60,8 @@ class GOC_Plugin {
 	public static function backends() {
 		$apcu   = function_exists( 'apcu_fetch' ) && function_exists( 'apcu_enabled' ) && apcu_enabled();
 		$sqlite = class_exists( 'PDO' ) && in_array( 'sqlite', PDO::getAvailableDrivers(), true );
-		return array( 'apcu' => $apcu, 'sqlite' => $sqlite );
+		$files  = is_dir( WP_CONTENT_DIR ) && is_writable( WP_CONTENT_DIR );
+		return array( 'apcu' => $apcu, 'sqlite' => $sqlite, 'files' => $files );
 	}
 
 	public static function install_dropin() {
@@ -69,8 +70,8 @@ class GOC_Plugin {
 			return new WP_Error( 'goc_other', "Un autre cache objet est déjà en place (wp-content/object-cache.php). Retirez-le d'abord." );
 		}
 		$b = self::backends();
-		if ( ! $b['apcu'] && ! $b['sqlite'] ) {
-			return new WP_Error( 'goc_backend', "Ni APCu ni SQLite ne sont disponibles sur ce serveur : impossible d'activer le cache objet." );
+		if ( ! $b['apcu'] && ! $b['sqlite'] && ! $b['files'] ) {
+			return new WP_Error( 'goc_backend', "Aucun stockage n'est disponible sur ce serveur (APCu, fichiers, SQLite) : impossible d'activer le cache objet." );
 		}
 		if ( ! is_writable( WP_CONTENT_DIR ) ) {
 			return new WP_Error( 'goc_write', "Le dossier wp-content n'est pas accessible en écriture." );
@@ -78,7 +79,7 @@ class GOC_Plugin {
 		// Le stockage choisi dans l'écran d'administration est écrit dans le drop-in,
 		// car le drop-in se charge avant la base de données et ne peut pas lire les options.
 		$choice = get_option( 'goc_backend', 'auto' );
-		if ( ! in_array( $choice, array( 'auto', 'apcu', 'sqlite' ), true ) ) {
+		if ( ! in_array( $choice, array( 'auto', 'apcu', 'files', 'sqlite' ), true ) ) {
 			$choice = 'auto';
 		}
 		$code = (string) file_get_contents( GOC_SOURCE ); // phpcs:ignore
@@ -190,7 +191,7 @@ class GOC_Plugin {
 		check_admin_referer( 'goc_backend' );
 		current_user_can( 'manage_options' ) || wp_die( 'Accès refusé.' );
 		$choice = isset( $_POST['goc_backend'] ) ? sanitize_key( wp_unslash( $_POST['goc_backend'] ) ) : 'auto';
-		update_option( 'goc_backend', in_array( $choice, array( 'auto', 'apcu', 'sqlite' ), true ) ? $choice : 'auto', false );
+		update_option( 'goc_backend', in_array( $choice, array( 'auto', 'apcu', 'files', 'sqlite' ), true ) ? $choice : 'auto', false );
 		$installed = self::installed_version();
 		if ( $installed && 'other' !== $installed ) {
 			wp_cache_flush();
@@ -215,7 +216,7 @@ class GOC_Plugin {
 		$installed = self::installed_version();
 		$b         = self::backends();
 		$stats     = ( is_object( $wp_object_cache ) && method_exists( $wp_object_cache, 'goc_stats' ) ) ? $wp_object_cache->goc_stats() : null;
-		$labels    = array( 'apcu' => 'APCu (mémoire de PHP)', 'sqlite' => 'SQLite (fichier local)', 'runtime' => 'Aucun (cache limité à la requête)' );
+		$labels    = array( 'apcu' => 'APCu (mémoire de PHP)', 'files' => 'Fichiers (un par clé, sans verrou)', 'sqlite' => 'SQLite (fichier local)', 'runtime' => 'Aucun (cache limité à la requête)' );
 
 		echo '<div class="wrap"><h1>Cache objet Graph\'in</h1>';
 		echo '<table class="widefat striped" style="max-width:760px"><tbody>';
@@ -230,6 +231,7 @@ class GOC_Plugin {
 			$row( 'Drop-in', 'Installé, version ' . esc_html( $installed ) );
 		}
 		$row( 'APCu sur ce serveur', $b['apcu'] ? 'Disponible' : 'Non disponible' );
+		$row( 'Fichiers sur ce serveur', $b['files'] ? 'Disponible' : 'Non disponible' );
 		$row( 'SQLite sur ce serveur', $b['sqlite'] ? 'Disponible' : 'Non disponible' );
 		if ( $stats ) {
 			$row( 'Stockage utilisé', esc_html( $labels[ $stats['backend'] ] ?? $stats['backend'] ) );
@@ -256,9 +258,10 @@ class GOC_Plugin {
 		wp_nonce_field( 'goc_backend' );
 		echo '<input type="hidden" name="action" value="goc_backend">';
 		$opts = array(
-			'auto'   => 'Automatique : APCu si disponible, sinon SQLite',
-			'sqlite' => 'SQLite uniquement (conseillé sur un hébergement mutualisé réparti sur plusieurs serveurs)',
+			'auto'   => 'Automatique : APCu si disponible, sinon fichiers',
+			'files'  => 'Fichiers uniquement (conseillé sur un hébergement mutualisé réparti sur plusieurs serveurs)',
 			'apcu'   => 'APCu uniquement (serveur unique)',
+			'sqlite' => 'SQLite uniquement (disque local seulement : ses verrous sont lents sur un disque réseau)',
 		);
 		foreach ( $opts as $k => $label ) {
 			echo '<p><label><input type="radio" name="goc_backend" value="' . esc_attr( $k ) . '"' . checked( $choice, $k, false ) . '> ' . esc_html( $label ) . '</label></p>';
