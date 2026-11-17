@@ -23,8 +23,9 @@ et n'interroge plus la base pour les options, menus, termes et articles déjà l
   reste jamais lisible (c'est ce qui faisait revenir des modifications à leur état précédent).
 
 Écran : **Outils > Cache objet** : stockage utilisé, lectures servies par le cache, vidage, retrait,
-et choix du stockage (automatique, SQLite seul ou APCu seul). Le choix est écrit dans le drop-in,
-qui se charge avant la base de données.
+et choix du stockage (automatique, fichiers, SQLite seul ou APCu seul). Le choix est écrit dans le drop-in,
+qui se charge avant la base de données. L'écran affiche aussi un diagnostic d'OPcache (le cache du code
+PHP) : mémoire, limite de fichiers, vidages complets, réglages de l'hébergeur et lecture en phrases.
 
 ## Réglages (wp-config.php, facultatifs)
 

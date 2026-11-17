@@ -1,5 +1,18 @@
 # Historique des versions de Graph'in Object Cache
 
+## 1.2.0 (2026-11-17)
+
+Diagnostic d'OPcache dans l'écran Outils > Cache objet, pour savoir si le cache du code PHP est plein
+avant de chercher ailleurs la cause d'une lenteur (constaté sur un site client, hébergement mutualisé OVH).
+- Nouveau bloc « Cache du code PHP (OPcache) » : mémoire utilisée et libre, fichiers en cache face à
+  la limite, lectures servies par le cache, vidages complets (par manque de mémoire ou de clés), réglages
+  de l'hébergeur, et nombre de fichiers PHP chargés par la page.
+- Une lecture en phrases : alerte si la mémoire a manqué ou si la limite de fichiers est atteinte,
+  avertissement si moins de 5 % de mémoire libre ou si le taux de réussite est bas.
+- Quand l'hébergeur désactive OPcache ou en cache les statistiques, l'écran le dit au lieu de deviner.
+- Le drop-in passe en 1.2.0 sans changement de code (l'extension et le drop-in portent la même version).
+- Tests : `bin/test-opcache.php`.
+
 ## 1.1.0 (2026-11-17)
 
 Correction des erreurs 500 et des modifications qui revenaient à leur état précédent (constatées sur
