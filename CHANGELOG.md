@@ -1,5 +1,13 @@
 # Historique des versions de Graph'in Object Cache
 
+## 1.2.1 (2026-12-07)
+
+Mises à jour depuis les releases GitHub, installées automatiquement 24 h après leur publication.
+- Le zip n'est installé que si son empreinte SHA-256 correspond au fichier .sha256 de la release.
+- `define( 'GRAPHIN_AUTOUPDATE', false );` dans wp-config.php coupe l'installation automatique du site.
+- Le drop-in passe en 1.2.1 sans changement de code (l'extension et le drop-in portent la même version).
+- Tests : `bin/test-updater.php`.
+
 ## 1.2.0 (2026-11-17)
 
 Diagnostic d'OPcache dans l'écran Outils > Cache objet, pour savoir si le cache du code PHP est plein

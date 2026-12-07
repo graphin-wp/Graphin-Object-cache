@@ -2,18 +2,19 @@
 /**
  * Plugin Name:       Graph'in Object Cache
  * Description:       Cache objet persistant sans serveur Redis : APCu quand le serveur l'offre, sinon des fichiers sans verrou (SQLite en option). Un préfixe par site, un vidage en un clic, un retrait propre à la désactivation.
- * Version:           1.2.0
+ * Version:           1.2.1
  * Author:            Graph'in
  * Author URI:        https://www.graph-in.fr/
  * Requires at least: 6.1
  * Requires PHP:      7.4
  * License:           GPL-2.0-or-later
  * Text Domain:       graphin-object-cache
+ * Update URI:         https://github.com/graphin-wp/Graphin-Object-cache
  */
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'GOC_VERSION', '1.2.0' );
+define( 'GOC_VERSION', '1.2.1' );
 define( 'GOC_FILE', __FILE__ );
 define( 'GOC_SOURCE', __DIR__ . '/drop-in/object-cache.php' );
 define( 'GOC_TARGET', WP_CONTENT_DIR . '/object-cache.php' );
@@ -435,5 +436,17 @@ class GOC_Plugin {
 		echo '</div>';
 	}
 }
+
+require_once __DIR__ . '/includes/class-graphin-gh-updater.php';
+Graphin_GH_Updater_V1::boot( array(
+	'repo'         => 'graphin-wp/Graphin-Object-cache',
+	'slug'         => 'graphin-object-cache',
+	'basename'     => 'graphin-object-cache/graphin-object-cache.php',
+	'version'      => GOC_VERSION,
+	'name'         => "Graph'in Object Cache",
+	'description'  => 'Cache objet persistant sans serveur Redis : APCu ou fichiers sans verrou.',
+	'requires_php' => '7.4',
+	'requires_wp'  => '6.1',
+) );
 
 GOC_Plugin::init();

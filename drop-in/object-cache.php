@@ -11,13 +11,13 @@
  * (le cache redevient non persistant, le site continue de fonctionner).
  *
  * @package graphin-object-cache
- * Graphin-Object-Cache-Drop-In: 1.2.0
+ * Graphin-Object-Cache-Drop-In: 1.2.1
  */
 
 defined( 'ABSPATH' ) || exit;
 
 if ( ! defined( 'GOC_DROPIN_VERSION' ) ) {
-	define( 'GOC_DROPIN_VERSION', '1.2.0' );
+	define( 'GOC_DROPIN_VERSION', '1.2.1' );
 }
 
 /* ── Fonctions de l'API wp_cache_* ─────────────────────────────────── */

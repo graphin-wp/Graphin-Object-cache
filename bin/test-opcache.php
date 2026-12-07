@@ -14,6 +14,8 @@ if ( 'cli' !== PHP_SAPI ) {
 /* ── WordPress minimal ─────────────────────────────────────────────── */
 define( 'ABSPATH', __DIR__ . '/' );
 define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
+function add_filter() {}
+function add_action() {}
 function register_activation_hook() {}
 function register_deactivation_hook() {}
 function is_admin() { return false; }
